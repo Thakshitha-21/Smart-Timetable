@@ -92,5 +92,96 @@ class TimetableEditTests(unittest.TestCase):
         self.assertEqual(self.client.put(f"/api/teachers/{t1}", json={"name": "Hacked"}).status_code, 403)
 
 
+class TimetableRegistrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "test.db")
+        timetable_app.app.config["DB"] = self.db_path
+        timetable_app.app.config["TESTING"] = True
+        with timetable_app.app.app_context():
+            con = timetable_app.db()
+            con.execute(
+                "INSERT INTO users(username, password, role) VALUES(?,?,?)",
+                ("Admin", generate_password_hash("existingpass"), "admin"),
+            )
+            con.commit()
+        self.client = timetable_app.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_successful_signup_and_case_insensitive_login(self):
+        res = self.client.post("/api/register", json={"username": "  New_User1  ", "password": "strongpass1"})
+        self.assertEqual(res.status_code, 201)
+
+        with timetable_app.app.app_context():
+            row = timetable_app.db().execute("SELECT username, role FROM users WHERE username='new_user1'").fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["role"], "viewer")
+
+        # Login ignores username case
+        login_res = self.client.post("/api/login", json={"username": "NEW_USER1", "password": "strongpass1"})
+        self.assertEqual(login_res.status_code, 200)
+        me = self.client.get("/api/me").get_json()
+        self.assertEqual(me, {"username": "new_user1", "role": "viewer"})
+
+        # Existing account also works case-insensitively
+        existing_login = self.client.post("/api/login", json={"username": "admin", "password": "existingpass"})
+        self.assertEqual(existing_login.status_code, 200)
+        self.assertEqual(self.client.get("/api/me").get_json()["role"], "admin")
+
+    def test_duplicate_username_rejected_without_overwrite(self):
+        # Attempt to register with same name (different case) as existing 'Admin'
+        res = self.client.post("/api/register", json={"username": "admin", "password": "hackedpass1"})
+        self.assertEqual(res.status_code, 409)
+        self.assertIn("taken", res.get_json()["error"].lower())
+
+        # Original password and role must still work
+        self.assertEqual(
+            self.client.post("/api/login", json={"username": "Admin", "password": "hackedpass1"}).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post("/api/login", json={"username": "Admin", "password": "existingpass"}).status_code,
+            200,
+        )
+
+    def test_weak_password_and_invalid_username(self):
+        self.assertEqual(
+            self.client.post("/api/register", json={"username": "validuser", "password": "short"}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post("/api/register", json={"username": "ab", "password": "longenough1"}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post("/api/register", json={"username": "bad-user!", "password": "longenough1"}).status_code,
+            400,
+        )
+
+    def test_register_ignores_admin_role_attempt(self):
+        res = self.client.post(
+            "/api/register",
+            json={"username": "sneaky", "password": "password123", "role": "admin"},
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(
+            self.client.post("/api/login", json={"username": "sneaky", "password": "password123"}).status_code,
+            200,
+        )
+        self.assertEqual(self.client.get("/api/me").get_json()["role"], "viewer")
+        self.assertEqual(self.client.post("/api/teachers", json={"name": "Nope"}).status_code, 403)
+
+    def test_add_user_cli_lowercases_without_case_duplicate(self):
+        runner = timetable_app.app.test_cli_runner()
+        result = runner.invoke(timetable_app.add_user, ["Admin", "admin", "--password", "newpass123"])
+        self.assertEqual(result.exit_code, 0)
+        with timetable_app.app.app_context():
+            rows = timetable_app.db().execute("SELECT username, role FROM users WHERE LOWER(username)='admin'").fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["username"], "admin")
+
+
 if __name__ == "__main__":
     unittest.main()

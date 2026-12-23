@@ -1,4 +1,4 @@
-import os, random, secrets, sqlite3
+import os, random, re, secrets, sqlite3
 import click
 from flask import Flask, g, jsonify, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -56,14 +56,18 @@ def clash(e):
 @click.password_option()
 def add_user(username, role, password):
     """Create a user, or reset an existing one."""
+    uname = username.strip().lower()
     with db():
+        existing = db().execute("SELECT username FROM users WHERE LOWER(username)=?", [uname]).fetchone()
+        if existing and existing["username"] != uname:
+            db().execute("DELETE FROM users WHERE username=?", [existing["username"]])
         db().execute("INSERT OR REPLACE INTO users VALUES(?,?,?)",
-                     (username, generate_password_hash(password), role))
-    click.echo(f"Saved {role} {username}")
+                     (uname, generate_password_hash(password), role))
+    click.echo(f"Saved {role} {uname}")
 
 @app.before_request
 def guard():
-    if not request.path.startswith("/api/") or request.path == "/api/login":
+    if not request.path.startswith("/api/") or request.path in ("/api/login", "/api/register"):
         return
     user = db().execute("SELECT username, role FROM users WHERE username=?",
                         [session.get("user")]).fetchone()
@@ -73,10 +77,31 @@ def guard():
     if request.method != "GET" and request.path != "/api/logout" and user["role"] != "admin":
         return jsonify(error="Only an admin can make changes."), 403
 
+@app.post("/api/register")
+def register():
+    data = request.get_json(silent=True) or {}
+    username = str(data.get("username", "")).strip().lower()
+    password = str(data.get("password", ""))
+    if not re.fullmatch(r"[a-z0-9_]{3,30}", username):
+        return jsonify(error="Username must be 3-30 characters (letters, numbers, underscore)."), 400
+    if len(password) < 8:
+        return jsonify(error="Password must be at least 8 characters."), 400
+    con = db()
+    if con.execute("SELECT 1 FROM users WHERE LOWER(username)=?", [username]).fetchone():
+        return jsonify(error="Username is already taken."), 409
+    try:
+        with con:
+            con.execute("INSERT INTO users(username, password, role) VALUES(?,?, 'viewer')",
+                        (username, generate_password_hash(password)))
+    except sqlite3.IntegrityError:
+        return jsonify(error="Username is already taken."), 409
+    return jsonify(ok=True), 201
+
 @app.post("/api/login")
 def login():
     data = request.get_json(silent=True) or {}
-    user = db().execute("SELECT * FROM users WHERE username=?", [str(data.get("username", ""))]).fetchone()
+    username = str(data.get("username", "")).strip().lower()
+    user = db().execute("SELECT * FROM users WHERE LOWER(username)=?", [username]).fetchone()
     if not user or not check_password_hash(user["password"], str(data.get("password", ""))):
         return jsonify(error="Wrong username or password."), 401
     session.clear()

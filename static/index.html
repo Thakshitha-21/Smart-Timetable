@@ -1,0 +1,133 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Timetable Management System</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{font:15px/1.5 "Segoe UI",system-ui,sans-serif;background:#f4f4f4;color:#2c3e50;max-width:66rem;margin:auto;padding:1rem}
+header{background:#3498db;color:#fff;text-align:center;padding:1.6rem 1rem;border-radius:5px;box-shadow:0 2px 6px #0002}h1{margin:0;font-size:1.6rem}
+#who{font-size:.9rem;margin-top:.4rem}main>div,main>form{background:#fff;padding:1.2rem;margin-top:1.2rem;border-radius:5px;box-shadow:0 2px 8px #0002}
+#menu{display:grid;grid-template-columns:repeat(4,1fr);gap:.8rem}#menu h2{grid-column:1/-1;margin:0}
+@media(max-width:700px){#menu{grid-template-columns:repeat(2,1fr)}}
+.card{background:#fff;color:inherit;border:0;border-radius:5px;box-shadow:0 1px 6px #0002;padding:1.2rem .5rem}
+.card i{display:block;font-size:1.8rem;color:#3498db;margin-bottom:.8rem}.card b{display:block;margin-bottom:.8rem}.card small{display:block;color:#555}
+.card:hover{transform:translateY(-3px)}
+label{font-weight:600}input,select{display:block;width:100%;font:inherit;font-weight:400;padding:.6rem;margin:.3rem 0 1rem;border:1px solid #ddd;border-radius:4px;background:#fff}
+button{font:inherit;padding:.5rem .9rem;border:0;border-radius:4px;background:#3498db;color:#fff;cursor:pointer}
+.green{background:#2ecc71}.red{background:#c0392b}
+#msg{background:#f8d7da;color:#721c24;padding:.8rem;border-radius:4px}#msg:empty{display:none}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:36rem;margin:1rem 0}td,th{border:1px solid #ddd;padding:.6rem;text-align:left;vertical-align:top}th{background:#3498db;color:#fff}
+</style>
+<header><h1><i class="fa-solid fa-calendar-days"></i> Timetable Management System</h1><div id="who" hidden><span id="name"></span> <button id="out">Sign out</button></div></header>
+<main>
+<form id="login" hidden><h2>Sign in</h2><label>Username<input name="username" required></label><label>Password<input name="password" type="password" required></label><button>Sign in</button></form>
+<div id="menu" hidden></div>
+<div id="page" hidden></div>
+<p id="msg" role="alert"></p>
+</main>
+<script>
+const $=s=>document.querySelector(s), el=(t,x="",c="")=>{const e=document.createElement(t);e.textContent=x;e.className=c;return e};
+const DAYS=["Monday","Tuesday","Wednesday","Thursday","Friday"], TIMES=["09:00","10:00","11:00","12:00","14:00","15:00"];
+const MENU=[["slot","Add Timetable Slot","Create new schedule entries","circle-plus",1],
+["full","View Full Timetable","See all scheduled classes","calendar-day"],
+["teacher","Teacher Timetable","View by instructor","chalkboard-user"],
+["class","Class Timetable","View by student group","users"],
+["teachers","Manage Teachers","Add faculty","user-tie",1],["subjects","Manage Subjects","Course catalog","book",1],
+["classes","Manage Class Groups","Student cohorts","user-graduate",1],["rooms","Manage Rooms","Classroom inventory","door-open",1]];
+let user=null, data={};
+async function api(url,method="GET",body){
+  const r=await fetch("/api/"+url,{method,headers:{"Content-Type":"application/json"},body:body&&JSON.stringify(body)});
+  const d=await r.json();
+  if(r.status===401&&url!=="login") home(null);
+  $("#msg").textContent=r.ok||url==="me"?"":r.status===409&&url==="lessons"?"⚠ Conflict Detected! There is a scheduling conflict with this slot.":d.error;
+  return r.ok?d:null;
+}
+function home(u){
+  user=u; $("#msg").textContent=""; $("#login").hidden=!!u; $("#menu").hidden=$("#who").hidden=!u; $("#page").hidden=true; $("#page").replaceChildren();
+  if(!u) return;
+  $("#name").textContent=`${u.username} (${u.role})`;
+  $("#menu").replaceChildren(el("h2","Main Menu"),...MENU.filter(m=>u.role==="admin"||!m[4]).map(([key,title,note,icon])=>{
+    const b=el("button","","card"); b.append(el("i","",`fa-solid fa-${icon}`),el("b",title),el("small",note)); b.onclick=()=>open_(key,title); return b;
+  }));
+}
+const find=(table,id)=>data[table].find(x=>x.id===id)?.name??"Unknown";
+function field(form,label,name,options,type="text"){
+  const l=el("label",label), i=el(options?"select":"input");
+  if(options) i.append(...options.map(([v,t])=>new Option(t,v))); else i.type=type;
+  i.name=name; i.required=true; l.append(i); form.append(l); return i;
+}
+const names=table=>data[table].map(x=>[x.id,x.name]);
+function grid(box,lessons){
+  const wrap=el("div","","scroll"), t=el("table"); t.insertRow().append(el("th","Time"),...DAYS.map(d=>el("th",d)));
+  TIMES.forEach((time,p)=>{
+    const tr=t.insertRow(); tr.append(el("th",time));
+    DAYS.forEach((_,d)=>{
+      const cell=tr.insertCell();
+      for(const l of lessons.filter(x=>x.day===d&&x.period===p)){
+        const item=el("div",`${find("subjects",l.subject_id)}, ${find("teachers",l.teacher_id)}, ${find("classes",l.class_id)}, ${find("rooms",l.room_id)} `);
+        if(user.role==="admin"){const x=el("button","×","red"); x.ariaLabel="Delete slot"; x.onclick=async()=>{if(await api("lessons/"+l.id,"DELETE")) open_("full","View Full Timetable")}; item.append(x)}
+        cell.append(item);
+      }
+    });
+  });
+  wrap.append(t); box.replaceChildren(wrap);
+}
+async function open_(key,title){
+  $("#msg").textContent="";
+  const list=["teachers","rooms","classes","subjects","lessons"], rows=await Promise.all(list.map(n=>api(n)));
+  if(rows.includes(null)) return;
+  list.forEach((n,i)=>data[n]=rows[i]);
+  const page=$("#page"), back=el("button","Back to menu"); back.onclick=()=>home(user);
+  page.replaceChildren(el("h2",title),back); $("#menu").hidden=true; page.hidden=false;
+  if(key==="full"){
+    if(user.role==="admin"){const g=el("button","Generate timetable","green"); g.onclick=async()=>{if(await api("generate","POST")) open_(key,title)}; page.append(" ",g)}
+    const box=el("div"); page.append(box); grid(box,data.lessons);
+  } else if(key==="teacher"||key==="class"){
+    const table=key==="teacher"?"teachers":"classes", form=el("form"), box=el("div"); page.append(form,box);
+    const pick=field(form,key==="teacher"?"Teacher":"Class group","id",names(table));
+    pick.onchange=()=>grid(box,data.lessons.filter(l=>l[key+"_id"]===+pick.value));
+    if(data[table].length) pick.onchange();
+  } else {
+    const form=el("form"), table=key==="slot"?"lessons":key; page.append(form);
+    if(key==="slot"){
+      field(form,"Day","day",DAYS.map((d,i)=>[i,d])); field(form,"Start time","period",TIMES.map((t,i)=>[i,t]));
+      field(form,"Subject (with teacher and class)","subject_id",data.subjects.map(s=>[s.id,`${s.name}, ${find("teachers",s.teacher_id)}, ${find("classes",s.class_id)}`]));
+      field(form,"Room","room_id",names("rooms"));
+    } else {
+      field(form,"Name","name");
+      if(key==="subjects"){field(form,"Teacher","teacher_id",names("teachers")); field(form,"Class group","class_id",names("classes")); const n=field(form,"Lessons per week","per_week",null,"number"); n.min=1; n.max=30}
+    }
+    const submitBtn=el("button",key==="slot"?"Add Slot":"Add","green");
+    const cancelBtn=el("button","Cancel"); cancelBtn.type="button";
+    form.append(submitBtn);
+    if(key==="slot"){cancelBtn.onclick=()=>home(user); form.append(" ",cancelBtn)}
+    let editingId=null;
+    const stopEdit=()=>{editingId=null; form.reset(); submitBtn.textContent="Add"; cancelBtn.remove()};
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      const body=Object.fromEntries(new FormData(form));
+      const path=editingId!==null?`${table}/${editingId}`:table;
+      const method=editingId!==null?"PUT":"POST";
+      if(await api(path,method,body)) open_(key==="slot"?"full":key,key==="slot"?"View Full Timetable":title);
+    };
+    if(key!=="slot") for(const row of data[table]){
+      const label=key==="subjects"?`${row.name} (${find("teachers",row.teacher_id)}, ${find("classes",row.class_id)}, ${row.per_week}/wk) `:row.name+" ";
+      const p=el("p",label);
+      const ed=el("button","Edit"); ed.type="button";
+      ed.onclick=()=>{
+        editingId=row.id;
+        for(const [k,v] of Object.entries(row)) if(form.elements[k]) form.elements[k].value=v;
+        submitBtn.textContent="Save";
+        cancelBtn.onclick=stopEdit;
+        if(!cancelBtn.isConnected) form.append(" ",cancelBtn);
+      };
+      const x=el("button","Delete","red"); x.type="button";
+      x.onclick=async()=>{if(await api(table+"/"+row.id,"DELETE")) open_(key,title)};
+      p.append(ed," ",x); page.append(p);
+    }
+  }
+}
+async function start(){const u=await api("me"); home(u)}
+$("#login").onsubmit=async e=>{e.preventDefault(); const f=e.target; if(await api("login","POST",Object.fromEntries(new FormData(f)))){f.reset(); start()}};
+$("#out").onclick=async()=>{if(await api("logout","POST")) home(null)};
+start();
+</script></html>
